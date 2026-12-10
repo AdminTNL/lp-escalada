@@ -6257,7 +6257,27 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       min-width: 0;
     }
 
+    .regionais-hotlist-name-line {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .regionais-hotlist-info-icon {
+      flex-shrink: 0;
+      color: var(--ink-strong);
+      opacity: 0.45;
+      transition: opacity 0.15s ease;
+    }
+
+    .regionais-hotlist-row:hover .regionais-hotlist-info-icon,
+    .regionais-hotlist-row:focus-visible .regionais-hotlist-info-icon {
+      opacity: 0.9;
+    }
+
     .regionais-hotlist-name {
+      min-width: 0;
       font-size: 0.82rem;
       font-weight: 600;
       color: var(--ink-strong);
@@ -24193,6 +24213,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
     // (opcional) e o inline style de posicionamento absoluto (so usado no
     // modo virtualizado); sem ele a linha fica no fluxo normal do flex
     // (comportamento original).
+    const REGIONAIS_HOTLIST_INFO_SVG = `<svg class="regionais-hotlist-info-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`;
+
     function regionaisHotlistRowMarkup(r, opts) {
       const key = regionaisRowKey(r);
       const rank = opts.rankByKey.get(key) || 0;
@@ -24213,11 +24235,18 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       // render DIRETO (nunca no virtualizado, que nao passa staggerIndex).
       if (Number.isInteger(opts.staggerIndex)) styleParts.push(`--stagger-i:${opts.staggerIndex}`);
       const styleAttr = styleParts.length ? ` style="${styleParts.join(";")}"` : "";
+      // "i" ao lado do nome (2026-12-10, pedido do Gabriel): deixa explicito
+      // que a linha abre o modal de detalhe. SVG inline (sem lucide) porque
+      // a lista e' virtualizada e remontada a cada scroll. Linhas estaticas
+      // (escopo multiplicador) nao abrem modal, entao nao ganham o icone.
+      const isStatic = opts.scope === "multiplicador";
+      const infoIcon = isStatic ? "" : REGIONAIS_HOTLIST_INFO_SVG;
+      const titleAttr = isStatic ? "" : ` title="Ver detalhes de ${escapeHtml(regionaisRowName(r))}"`;
       return `
-          <button type="button" class="${classes.join(" ")}" data-key="${escapeHtml(key)}" data-name="${escapeHtml(regionaisRowName(r))}"${styleAttr}>
+          <button type="button" class="${classes.join(" ")}" data-key="${escapeHtml(key)}" data-name="${escapeHtml(regionaisRowName(r))}"${titleAttr}${styleAttr}>
             ${badgeHtml}
             <span class="regionais-hotlist-info">
-              <span class="regionais-hotlist-name">${escapeHtml(regionaisRowName(r))}</span>
+              <span class="regionais-hotlist-name-line"><span class="regionais-hotlist-name">${escapeHtml(regionaisRowName(r))}</span>${infoIcon}</span>
               <span class="regionais-hotlist-bar-track">
                 <span class="regionais-hotlist-bar-fill" style="width:${pct}%;background:${color}"></span>
               </span>
