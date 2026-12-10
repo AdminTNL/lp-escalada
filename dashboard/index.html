@@ -1458,6 +1458,23 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       line-height: 1;
     }
 
+    /* Seletor de publico do modal de detalhe de fonte (2026-12-10, pedido
+       do Gabriel: consultor acompanhar so professores/estudantes de uma
+       regional/microrregiao/municipio). Mesmo .btn-ghost.is-active do resto
+       do painel, so agrupado numa pilula. */
+    .sd-publico-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+    }
+
+    .sd-publico-toggle .btn {
+      border-radius: 999px;
+    }
+
     .sd-contatos-badge {
       font-size: 0.56rem;
       font-weight: 800;
@@ -10756,6 +10773,9 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       sourcesTourAttempted: false,
       sourceDetailPeriod: null,
       sourceDetailTimeline: null,
+      // Publico do modal de detalhe de fonte (Todos/Estudantes/Professores),
+      // independente do filtro global -- ver sourceDetailPublicoParam.
+      sourceDetailPublico: "Todos",
       topMetricsExpanded: true,
       // Estado VISUAL do grupo "Fontes" na sidebar (expandido/recolhido) --
       // separado de "state.page === sources" de proposito: clicar em
@@ -14655,8 +14675,32 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       ensureSourceDetailTimeline(row);
     }
 
+    // Publico do modal -> p_publico das RPCs (null = todos). Os valores
+    // batem exatamente com "Participantes Escalada".publico (as RPCs
+    // filtram por igualdade).
+    const SOURCE_DETAIL_PUBLICOS = ["Todos", "Estudantes", "Professores"];
+
+    function sourceDetailPublicoParam() {
+      const v = state.sourceDetailPublico;
+      return v && v !== "Todos" ? v : null;
+    }
+
+    function syncSourceDetailPublicoToggle() {
+      const current = state.sourceDetailPublico || "Todos";
+      document.querySelectorAll("#sourceDetailPublicoToggle [data-sd-publico]").forEach((btn) => {
+        const on = btn.dataset.sdPublico === current;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+
     function openSourceDetailModal(row, overridePeriod) {
       if (!row) return;
+      // Comeca igual ao filtro global de publico quando ele e' um dos 3
+      // do seletor; qualquer outro valor (Gestores, Other...) vira "Todos".
+      const globalPublico = sanitizeFilterValue(state.filters?.publico);
+      state.sourceDetailPublico = SOURCE_DETAIL_PUBLICOS.includes(globalPublico) ? globalPublico : "Todos";
+      syncSourceDetailPublicoToggle();
       const modal = document.getElementById("sourceDetailModal");
       if (!modal) return;
       state.selectedSourceKey = sourceKeyFromName(row.source);
@@ -14804,7 +14848,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         const periodText = presetLabel && rangeLabel
           ? `${presetLabel} (${rangeLabel})`
           : rangeLabel || presetLabel || "Período completo";
-        printMetaEl.textContent = `Período: ${periodText} · Gerado em ${new Date().toLocaleString("pt-BR")}`;
+        const publicoText = sourceDetailPublicoParam() ? ` · Público: ${state.sourceDetailPublico}` : "";
+        printMetaEl.textContent = `Período: ${periodText}${publicoText} · Gerado em ${new Date().toLocaleString("pt-BR")}`;
       }
       document.body.classList.add("print-source-detail-mode");
       _restoreForeignChrome = hideForeignChrome();
@@ -14945,12 +14990,37 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
     // CSV simples (sem lib): aspas duplas escapadas, separador virgula --
     // Excel/Sheets abrem sem configuracao extra com BOM UTF-8 na frente
     // (sem o BOM, acento vira caractere errado no Excel do Windows).
+    // Colunas do arquivo de contatos. As extras (cidade/UF/publico/data de
+    // inscricao/instituicao, 2026-12-10) so entram quando o backend ja
+    // manda o campo (dashboard_fonte_contatos_v1.sql) -- arquivo nunca sai
+    // com coluna vazia por backend desatualizado.
+    function contatosColumns(contatos) {
+      const base = [
+        { label: "Nome", key: "nome", wch: 28 },
+        { label: "Email", key: "email", wch: 32 },
+        { label: "Telefone", key: "telefone", wch: 18 },
+      ];
+      const extras = [
+        { label: "Cidade", key: "cidade", wch: 22 },
+        { label: "UF", key: "uf", wch: 16 },
+        { label: "Público", key: "publico", wch: 14 },
+        { label: "Inscrito em", key: "inscrito_em", wch: 12, fmt: (v) => (v ? fmtDateBr(v) : "") },
+        { label: "Instituição de ensino", key: "instituicao_ensino", wch: 36 },
+      ].filter((col) => (contatos || []).some((c) => c && Object.prototype.hasOwnProperty.call(c, col.key)));
+      return base.concat(extras);
+    }
+
+    function contatoCellValue(c, col) {
+      const raw = c ? c[col.key] : "";
+      return col.fmt ? col.fmt(raw) : (raw ?? "");
+    }
+
     function downloadContatosCsv(contatos, filenameBase) {
-      const header = ["Nome", "Email", "Telefone"];
+      const cols = contatosColumns(contatos);
       const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-      const lines = [header.map(esc).join(",")];
+      const lines = [cols.map((col) => esc(col.label)).join(",")];
       for (const c of contatos) {
-        lines.push([esc(c.nome), esc(c.email), esc(c.telefone)].join(","));
+        lines.push(cols.map((col) => esc(contatoCellValue(c, col))).join(","));
       }
       const csv = "﻿" + lines.join("\r\n");
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -14963,9 +15033,10 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         showToast("Não foi possível carregar o gerador de XLSX agora. Tente CSV.", "warning");
         return;
       }
-      const rows = contatos.map((c) => ({ Nome: c.nome || "", Email: c.email || "", Telefone: c.telefone || "" }));
-      const ws = XLSX.utils.json_to_sheet(rows);
-      ws["!cols"] = [{ wch: 28 }, { wch: 32 }, { wch: 18 }];
+      const cols = contatosColumns(contatos);
+      const rows = contatos.map((c) => Object.fromEntries(cols.map((col) => [col.label, contatoCellValue(c, col) || ""])));
+      const ws = XLSX.utils.json_to_sheet(rows, { header: cols.map((col) => col.label) });
+      ws["!cols"] = cols.map((col) => ({ wch: col.wch }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Contatos");
       XLSX.writeFile(wb, `${filenameBase}.xlsx`);
@@ -14985,7 +15056,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       showToast("Preparando contatos...", "info");
       try {
         const email = await waitForGestorEmail();
-        const data = await fetchFonteContatos({ family, fonte, dateFrom, dateTo, uf, publico: state.filters?.publico, email });
+        const publico = sourceDetailPublicoParam();
+        const data = await fetchFonteContatos({ family, fonte, dateFrom, dateTo, uf, publico, email });
         if (data.ok === false && data.motivo === "uf_bloqueada") {
           showToast("Essa fonte não é da sua UF — contato indisponível.", "warning");
           return;
@@ -14998,7 +15070,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         const fonteSlug = fonte
           .normalize("NFD").replace(/[̀-ͯ]/g, "")
           .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "fonte";
-        const filenameBase = `contatos-${fonteSlug}-${normalizeDateYmd(dateFrom) || "inicio"}_${normalizeDateYmd(dateTo) || "fim"}`;
+        const publicoSlug = publico ? `-${publico.toLowerCase()}` : "";
+        const filenameBase = `contatos-${fonteSlug}${publicoSlug}-${normalizeDateYmd(dateFrom) || "inicio"}_${normalizeDateYmd(dateTo) || "fim"}`;
         if (formato === "xlsx") await downloadContatosXlsx(contatos, filenameBase);
         else downloadContatosCsv(contatos, filenameBase);
         showToast(`${fmtInt(contatos.length)} contato(s) baixado(s).`, "success");
@@ -15026,7 +15099,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       state.sourceDetailPeriod = { dateFrom, dateTo, presetKey };
       syncSourceDetailPeriodLabel();
 
-      const key = getSourceDetailTimelineRequestKey(family, fonte, dateFrom, dateTo, uf, state.filters?.publico);
+      const publico = sourceDetailPublicoParam();
+      const key = getSourceDetailTimelineRequestKey(family, fonte, dateFrom, dateTo, uf, publico);
       if (state.sourceDetailTimeline?.key === key) {
         renderSourceDetailTimeline(row);
         return;
@@ -15035,7 +15109,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       state.sourceDetailTimeline = { key, status: "loading", data: null };
       renderSourceDetailTimeline(row);
 
-      fetchSourceDetalhe({ family, fonte, dateFrom, dateTo, uf, publico: state.filters?.publico })
+      fetchSourceDetalhe({ family, fonte, dateFrom, dateTo, uf, publico })
         .then((data) => {
           if (state.sourceDetailTimeline?.key !== key) return;
           state.sourceDetailTimeline = { key, status: "ready", data };
@@ -26593,6 +26667,24 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         },
       });
 
+      const sourceDetailPublicoToggle = document.getElementById("sourceDetailPublicoToggle");
+      if (sourceDetailPublicoToggle && sourceDetailPublicoToggle.dataset.boundClick !== "1") {
+        sourceDetailPublicoToggle.dataset.boundClick = "1";
+        sourceDetailPublicoToggle.addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-sd-publico]");
+          if (!btn) return;
+          const value = btn.dataset.sdPublico;
+          if (!SOURCE_DETAIL_PUBLICOS.includes(value) || value === state.sourceDetailPublico) return;
+          state.sourceDetailPublico = value;
+          syncSourceDetailPublicoToggle();
+          const row = state.sourceDetailActiveRow
+            || (state.selectedSourceKey && state.sourceRowsByKey instanceof Map
+              ? state.sourceRowsByKey.get(state.selectedSourceKey)
+              : null);
+          if (row) ensureSourceDetailTimeline(row);
+        });
+      }
+
       const sourceDetailContatosDropdown = document.getElementById("sourceDetailContatosDropdown");
       if (sourceDetailContatosDropdown) {
         const sdContatosPortal = wirePortaledDetailsDropdown(sourceDetailContatosDropdown);
@@ -28169,7 +28261,12 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       </div>
       <div id="sourceDetailToolbar" class="flex items-center justify-between gap-2">
         <h2 class="section-title">Detalhes da fonte</h2>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap justify-end">
+          <div id="sourceDetailPublicoToggle" class="sd-publico-toggle" role="group" aria-label="Público">
+            <button type="button" class="btn btn-ghost btn-sm is-active" data-sd-publico="Todos" aria-pressed="true">Todos</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sd-publico="Estudantes" aria-pressed="false">Estudantes</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sd-publico="Professores" aria-pressed="false">Professores</button>
+          </div>
           <details id="sourceDetailPeriodDropdown" class="period-shortcuts">
             <summary class="btn btn-ghost btn-sm period-shortcuts-trigger">
               <i data-lucide="calendar-range" class="w-4 h-4"></i>
