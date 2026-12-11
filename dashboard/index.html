@@ -28675,9 +28675,10 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
     .insc-table tbody tr:hover td { background: rgba(255, 255, 255, 0.04); }
     .insc-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
     .insc-table td.nome { font-weight: 600; color: rgba(245, 248, 255, 0.96); min-width: 180px; }
-    .insc-table td.email { min-width: 200px; word-break: break-all; }
+    .insc-table td.email { max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .insc-table td.tel { white-space: nowrap; font-variant-numeric: tabular-nums; }
     .insc-table td.cidade { min-width: 140px; }
+    .insc-table td.inst { min-width: 200px; max-width: 280px; font-size: 0.76rem; line-height: 1.35; color: rgba(236, 241, 255, 0.78); }
     .insc-table td.cidade small { display: block; font-size: 11px; color: rgba(226, 233, 255, 0.5); }
     .insc-muted { color: rgba(226, 233, 255, 0.35); }
     .insc-ind-btn {
@@ -28739,6 +28740,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       .insc-card { padding: 14px; max-height: 94vh; }
       .insc-backdrop { padding: 8px; }
     }
+    .insc-card { width: min(1240px, 96vw); }
   </style>
 
   <div id="inscritosModal" class="modal-backdrop insc-backdrop hidden" aria-hidden="true" aria-modal="true" role="dialog" aria-labelledby="inscritosTitle">
@@ -28770,7 +28772,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         </div>
       </div>
       <div class="insc-tools">
-        <input id="inscritosSearch" class="insc-search" type="search" placeholder="Buscar por nome, e-mail, telefone ou cidade" autocomplete="off" aria-label="Buscar na tabela" />
+        <input id="inscritosSearch" class="insc-search" type="search" placeholder="Buscar por nome, e-mail, telefone, cidade ou instituição" autocomplete="off" aria-label="Buscar na tabela" />
         <span id="inscritosCount" class="insc-count" aria-live="polite"></span>
       </div>
       <div id="inscritosTableWrap" class="insc-table-wrap"></div>
@@ -28801,6 +28803,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       { key: "email", label: "E-mail" },
       { key: "telefone", label: "Telefone" },
       { key: "cidade", label: "Cidade" },
+      { key: "instituicao_ensino", label: "Instituição de ensino" },
       { key: "acoes", label: "Ações", num: true },
       { key: "indicados_ativos", label: "Indicados ativos", num: true },
     ];
@@ -28823,7 +28826,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       const rows = Array.isArray(nivel?.contatos) ? nivel.contatos : [];
       const q = inscNorm(inscState.busca.trim());
       const filtradas = q
-        ? rows.filter((r) => inscNorm([r.nome, r.email, r.telefone, String(r.telefone || "").replace(/\D/g, ""), r.cidade, r.uf].join(" ")).includes(q))
+        ? rows.filter((r) => inscNorm([r.nome, r.email, r.telefone, String(r.telefone || "").replace(/\D/g, ""), r.cidade, r.uf, r.instituicao_ensino].join(" ")).includes(q))
         : rows.slice();
       const { sortKey, sortDir } = inscState;
       const num = INSC_COLS.find((c) => c.key === sortKey)?.num;
@@ -28900,9 +28903,10 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
           : `<span class="insc-muted">0</span>`;
         return `<tr>
           <td class="nome">${escapeHtml(r.nome || "—")}</td>
-          <td class="email">${escapeHtml(r.email || "")}</td>
+          <td class="email" title="${escapeHtml(r.email || "")}">${escapeHtml(r.email || "")}</td>
           <td class="tel">${tel}</td>
           <td class="cidade">${cidade}</td>
+          <td class="inst">${r.instituicao_ensino ? escapeHtml(r.instituicao_ensino) : `<span class="insc-muted">—</span>`}</td>
           <td class="num">${fmtInt(Number(r.acoes || 0))}</td>
           <td class="num">${indCell}</td>
         </tr>`;
