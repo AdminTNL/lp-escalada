@@ -101,6 +101,18 @@ portar, reaplicar as mesmas 4 mudanças acima no trecho novo.
   `meta.coverage.instituicoes_distintas` em `dashboard_executivo_v2_interno.sql`
   (repo `B.O-s-Escalada`), consumido em `renderAggregated()` (`terrInstituicoes`).
 
+- **2026-12-11 — lista de inscritos e link de compartilhamento de acesso (dev)**:
+  - KPI "Inscritos" do modal de fonte abre uma tabela (nome, e-mail, telefone, cidade, ações,
+    indicados ativos), com busca, ordenação, download CSV/XLSX e navegação pros indicados ativos de
+    cada pessoa (`/api/inscritos`, `/api/indicados`). Escondido em modo público.
+  - "Compartilhar acesso" (sidebar, só pra quem tem acesso definido) gera um link
+    `/compartilhamento?t=<token>`; quem cria conta (`/auth/cadastro`) ou entra por ele ganha as UFs
+    de quem gerou (`/api/acesso-link`, resgate no `/auth/callback`).
+  - Backend: fluxo n8n `dashboard-standalone` + RPCs com chave interna (`DASH_INTERNAL_KEY`), ver
+    `CLAUDE.md`/`tasks.md` do repo `escalada-operacao`.
+  - Publicado no projeto Pages **`escalada-dashboard-dev`** (`dev.dashboard.escaladagame.com.br`).
+    Antes de levar pra produção: secret `DASH_INTERNAL_KEY` no projeto `escalada-dashboard`.
+
 ## Setup (já feito, documentado pra rodar de novo/em outro lugar)
 
 - **Keycloak** (realm `escalada`): client novo `dashboard-escaladagame`

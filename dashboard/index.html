@@ -14767,6 +14767,14 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       const hide = isPublicViewer();
       const contatos = document.getElementById("sourceDetailContatosDropdown");
       if (contatos) contatos.classList.toggle("hidden", hide);
+      // Lista de inscritos (clique no KPI, 2026-12-11): mesma regra do
+      // "Baixar contatos" -- e' PII, so pra quem tem acesso definido.
+      const inscritosBtn = document.getElementById("sourceDetailInscritosBtn");
+      if (inscritosBtn) {
+        inscritosBtn.classList.toggle("is-static", hide);
+        inscritosBtn.disabled = hide;
+        inscritosBtn.title = hide ? "" : "Ver a lista de inscritos";
+      }
     }
 
     function openSourceDetailModalByKey(sourceKey, overridePeriod) {
@@ -14780,6 +14788,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
     function closeSourceDetailModal() {
       const modal = document.getElementById("sourceDetailModal");
       if (!modal) return;
+      if (typeof closeInscritosModal === "function") closeInscritosModal();
       modal.classList.add("hidden");
       modal.setAttribute("aria-hidden", "true");
       state.selectedSourceKey = "";
@@ -27416,6 +27425,10 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
           </a>
         </nav>
 
+        <button type="button" id="btnCompartilharAcesso" class="share-access-btn hidden" aria-haspopup="dialog">
+          <i data-lucide="user-plus" class="w-4 h-4 shrink-0"></i>
+          <span>Compartilhar acesso</span>
+        </button>
         <div id="dashSessionBar" class="mt-auto pt-3 border-t border-white/10 flex items-center gap-2 text-[11px] text-white/70">
           <i data-lucide="circle-user" class="w-4 h-4 shrink-0"></i>
           <span id="dashSessionEmail" class="truncate flex-1"></span>
@@ -28353,10 +28366,11 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         <div id="sourceDetailContact" class="text-xs mt-0.5 truncate hidden" style="color:rgba(226,233,255,.5)"></div>
         <div id="sourceDetailAllTimeNote" class="text-xs mt-0.5" style="color:rgba(226,233,255,.5)"></div>
         <div class="source-detail-kpi-row mt-3">
-          <div class="metric">
+          <button type="button" id="sourceDetailInscritosBtn" class="metric sd-kpi-link" aria-haspopup="dialog" title="Ver a lista de inscritos">
             <span class="label">Inscritos</span>
             <span id="sourceDetailInscritos" class="value">&mdash;</span>
-          </div>
+            <span class="sd-kpi-link-hint" aria-hidden="true">Ver lista <i data-lucide="arrow-up-right" class="w-3 h-3"></i></span>
+          </button>
           <div class="metric">
             <span class="label">Atendimentos</span>
             <span id="sourceDetailAtendimentos" class="value">&mdash;</span>
@@ -28589,6 +28603,693 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
   <div id="sourcesTourTip" class="sources-tour-tip" role="dialog" aria-label="Tour guiado"></div>
 
   <div id="toast" class="hidden fixed right-5 bottom-5 z-[95] rounded-xl border border-white/14 backdrop-blur-md px-4 py-2 text-sm font-semibold shadow-lg"></div>
+
+  <!-- =========================================================
+       Lista de inscritos (clique no KPI "Inscritos" do modal de fonte) e
+       compartilhamento de acesso -- 2026-12-11, pedido do Gabriel: dar a
+       gestores/parceiros/tecnicos acesso mais detalhado, e deixar o gestor
+       liberar o painel pra parceiros sem cadastro manual.
+       Backend: /api/inscritos, /api/indicados, /api/acesso-link (Pages
+       Functions) -> fluxo n8n "dashboard-standalone" -> RPCs
+       dashboard_fonte_inscritos_v1 / dashboard_indicados_v1 /
+       dashboard_link_acesso_* (repo escalada-operacao).
+       ========================================================= -->
+  <style>
+    .sd-kpi-link {
+      font: inherit; color: inherit; text-align: left; cursor: pointer;
+      transition: border-color 160ms ease, background-color 160ms ease, transform 160ms cubic-bezier(.2,.8,.2,1);
+    }
+    .sd-kpi-link:hover { border-color: rgba(0, 249, 255, 0.45); background: rgba(0, 249, 255, 0.07); }
+    .sd-kpi-link:active { transform: scale(0.985); }
+    .sd-kpi-link:focus-visible { outline: none; box-shadow: var(--ring); }
+    .sd-kpi-link-hint {
+      display: inline-flex; align-items: center; gap: 3px; margin-top: 1px;
+      font-size: 11px; font-weight: 600; color: var(--brand-cyan);
+    }
+    .sd-kpi-link.is-static { cursor: default; }
+    .sd-kpi-link.is-static:hover { border-color: var(--line); background: rgba(255, 255, 255, 0.05); }
+    .sd-kpi-link.is-static .sd-kpi-link-hint { display: none; }
+
+    .insc-backdrop { z-index: 85; }
+    .insc-card {
+      width: min(1040px, 96vw); max-height: 90vh; display: flex; flex-direction: column;
+      gap: 12px; padding: 18px; overflow: hidden;
+    }
+    .insc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .insc-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: rgba(226, 233, 255, 0.6); min-height: 18px; }
+    .insc-crumbs button { font: inherit; color: var(--brand-cyan); background: none; border: 0; padding: 2px 0; cursor: pointer; }
+    .insc-crumbs button:hover { text-decoration: underline; }
+    .insc-crumbs .sep { opacity: 0.5; }
+    .insc-title { margin: 2px 0 0; font-size: 1.05rem; font-weight: 700; color: rgba(242, 246, 255, 0.96); text-wrap: balance; }
+    .insc-sub { margin-top: 2px; font-size: 12px; color: rgba(226, 233, 255, 0.55); }
+    .insc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .insc-search {
+      flex: 1 1 220px; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px;
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); color: rgba(242, 246, 255, 0.94);
+      font: inherit; font-size: 0.82rem;
+    }
+    .insc-search::placeholder { color: rgba(226, 233, 255, 0.45); }
+    .insc-search:focus-visible { outline: none; box-shadow: var(--ring); }
+    .insc-count { font-size: 12px; color: rgba(226, 233, 255, 0.6); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .insc-table-wrap {
+      flex: 1 1 auto; min-height: 160px; overflow: auto; border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.02);
+      overscroll-behavior: contain;
+    }
+    .insc-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.8rem; }
+    .insc-table th {
+      position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap;
+      padding: 0; background: oklch(22% 0.075 272); border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .insc-table th button {
+      display: inline-flex; align-items: center; gap: 4px; width: 100%; padding: 10px 12px;
+      font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase;
+      color: rgba(226, 233, 255, 0.65); background: none; border: 0; cursor: pointer;
+    }
+    .insc-table th button:hover, .insc-table th button[aria-sort] { color: rgba(242, 246, 255, 0.95); }
+    .insc-table th.num button { justify-content: flex-end; }
+    .insc-table td {
+      padding: 9px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      color: rgba(236, 241, 255, 0.88); vertical-align: middle;
+    }
+    .insc-table tbody tr:hover td { background: rgba(255, 255, 255, 0.04); }
+    .insc-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .insc-table td.nome { font-weight: 600; color: rgba(245, 248, 255, 0.96); min-width: 180px; }
+    .insc-table td.email { min-width: 200px; word-break: break-all; }
+    .insc-table td.tel { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .insc-table td.cidade { min-width: 140px; }
+    .insc-table td.cidade small { display: block; font-size: 11px; color: rgba(226, 233, 255, 0.5); }
+    .insc-muted { color: rgba(226, 233, 255, 0.35); }
+    .insc-ind-btn {
+      display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 44px; min-height: 28px;
+      padding: 2px 8px; border-radius: 8px; border: 1px solid rgba(0, 249, 255, 0.3);
+      background: rgba(0, 249, 255, 0.08); color: var(--brand-cyan); font: inherit; font-weight: 700;
+      font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color 140ms ease, transform 140ms ease;
+    }
+    .insc-ind-btn:hover { background: rgba(0, 249, 255, 0.16); }
+    .insc-ind-btn:active { transform: scale(0.96); }
+    .insc-ind-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+    .insc-state { padding: 40px 16px; text-align: center; font-size: 0.86rem; color: rgba(226, 233, 255, 0.65); text-wrap: pretty; }
+    .insc-note { font-size: 11.5px; color: rgba(226, 233, 255, 0.5); }
+    .insc-skel td span {
+      display: block; height: 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.07);
+      animation: inscPulse 1.2s ease-in-out infinite;
+    }
+    @keyframes inscPulse { 50% { opacity: 0.45; } }
+    .insc-card .period-shortcuts-menu { right: 0; left: auto; }
+    .insc-enter { animation: inscIn 220ms cubic-bezier(.2,.8,.2,1); }
+    @keyframes inscIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+    .share-access-btn {
+      display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 12px;
+      border-radius: 12px; border: 1px solid rgba(0, 249, 255, 0.28); background: rgba(0, 249, 255, 0.07);
+      color: rgba(242, 246, 255, 0.92); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+      transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+    }
+    .share-access-btn:hover { background: rgba(0, 249, 255, 0.14); border-color: rgba(0, 249, 255, 0.45); }
+    .share-access-btn:active { transform: scale(0.98); }
+    .share-access-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+    .share-access-btn:not(.hidden) { margin-top: auto; margin-bottom: 10px; }
+    .share-access-btn:not(.hidden) + #dashSessionBar { margin-top: 0; }
+    .share-card { width: min(520px, 94vw); display: grid; gap: 14px; padding: 20px; }
+    .share-card p { margin: 0; font-size: 0.86rem; line-height: 1.55; color: rgba(226, 233, 255, 0.78); text-wrap: pretty; }
+    .share-link-row { display: flex; gap: 8px; }
+    .share-link-input {
+      flex: 1; min-width: 0; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.06); color: rgba(242, 246, 255, 0.94);
+      font-family: var(--mono-font, ui-monospace, monospace); font-size: 0.74rem;
+    }
+    .share-meta { font-size: 12px; color: rgba(226, 233, 255, 0.55); font-variant-numeric: tabular-nums; }
+    .share-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    .share-uf-select {
+      height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.06); color: rgba(242, 246, 255, 0.94); font: inherit; font-size: 0.82rem;
+    }
+    .share-uf-select option { color: #0a0f36; }
+    .share-ufs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .share-ufs span {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: rgba(0, 217, 93, 0.12); color: var(--brand-green-2); border: 1px solid rgba(0, 217, 93, 0.25);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .insc-enter, .insc-skel td span { animation: none; }
+      .sd-kpi-link, .insc-ind-btn, .share-access-btn { transition: none; }
+    }
+    @media (max-width: 640px) {
+      .insc-card { padding: 14px; max-height: 94vh; }
+      .insc-backdrop { padding: 8px; }
+    }
+  </style>
+
+  <div id="inscritosModal" class="modal-backdrop insc-backdrop hidden" aria-hidden="true" aria-modal="true" role="dialog" aria-labelledby="inscritosTitle">
+    <div class="modal-card insc-card">
+      <div class="insc-head">
+        <div class="min-w-0">
+          <nav id="inscritosCrumbs" class="insc-crumbs" aria-label="Caminho"></nav>
+          <h2 id="inscritosTitle" class="insc-title">Inscritos</h2>
+          <div id="inscritosSub" class="insc-sub"></div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="inscritosBack" class="btn btn-ghost btn-sm hidden" title="Voltar">
+            <i data-lucide="arrow-left" class="w-4 h-4"></i><span>Voltar</span>
+          </button>
+          <details id="inscritosDownload" class="period-shortcuts">
+            <summary class="btn btn-ghost btn-sm period-shortcuts-trigger" title="Baixar tabela" aria-label="Baixar tabela">
+              <i data-lucide="download" class="w-4 h-4"></i><span>Baixar</span>
+            </summary>
+            <div class="period-shortcuts-menu" role="menu">
+              <div class="period-shortcuts-preset-list">
+                <button type="button" class="period-shortcuts-item" data-insc-formato="xlsx" role="menuitem">Baixar XLSX</button>
+                <button type="button" class="period-shortcuts-item" data-insc-formato="csv" role="menuitem">Baixar CSV</button>
+              </div>
+            </div>
+          </details>
+          <button type="button" id="inscritosClose" class="btn btn-ghost btn-sm" title="Fechar">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+      <div class="insc-tools">
+        <input id="inscritosSearch" class="insc-search" type="search" placeholder="Buscar por nome, e-mail, telefone ou cidade" autocomplete="off" aria-label="Buscar na tabela" />
+        <span id="inscritosCount" class="insc-count" aria-live="polite"></span>
+      </div>
+      <div id="inscritosTableWrap" class="insc-table-wrap"></div>
+      <div id="inscritosNote" class="insc-note"></div>
+    </div>
+  </div>
+
+  <div id="compartilharModal" class="modal-backdrop insc-backdrop hidden" aria-hidden="true" aria-modal="true" role="dialog" aria-labelledby="compartilharTitle">
+    <div class="modal-card share-card">
+      <div class="flex items-start justify-between gap-3">
+        <h2 id="compartilharTitle" class="insc-title">Compartilhar acesso ao painel</h2>
+        <button type="button" id="compartilharClose" class="btn btn-ghost btn-sm" title="Fechar"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div id="compartilharBody"></div>
+    </div>
+  </div>
+
+  <script>
+    // ---------------------------------------------------------------
+    // Lista de inscritos / indicados (pilha de niveis: fonte -> indicados
+    // de alguem -> indicados dos indicados...).
+    // ---------------------------------------------------------------
+    const INSC_MAX_RENDER = 1500;
+    const inscState = { stack: [], busca: "", sortKey: "nome", sortDir: 1, seq: 0 };
+
+    const INSC_COLS = [
+      { key: "nome", label: "Nome" },
+      { key: "email", label: "E-mail" },
+      { key: "telefone", label: "Telefone" },
+      { key: "cidade", label: "Cidade" },
+      { key: "acoes", label: "Ações", num: true },
+      { key: "indicados_ativos", label: "Indicados ativos", num: true },
+    ];
+
+    function inscNorm(v) {
+      return String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    }
+
+    function inscFmtTelefone(t) {
+      const d = String(t || "").replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");
+      if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+      if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+      return String(t || "");
+    }
+
+    function inscTopo() { return inscState.stack[inscState.stack.length - 1] || null; }
+
+    function inscRowsFiltradas() {
+      const nivel = inscTopo();
+      const rows = Array.isArray(nivel?.contatos) ? nivel.contatos : [];
+      const q = inscNorm(inscState.busca.trim());
+      const filtradas = q
+        ? rows.filter((r) => inscNorm([r.nome, r.email, r.telefone, String(r.telefone || "").replace(/\D/g, ""), r.cidade, r.uf].join(" ")).includes(q))
+        : rows.slice();
+      const { sortKey, sortDir } = inscState;
+      const num = INSC_COLS.find((c) => c.key === sortKey)?.num;
+      filtradas.sort((a, b) => {
+        if (num) return (Number(a[sortKey] || 0) - Number(b[sortKey] || 0)) * sortDir;
+        return inscNorm(a[sortKey]).localeCompare(inscNorm(b[sortKey]), "pt-BR") * sortDir;
+      });
+      return filtradas;
+    }
+
+    function inscPeriodoTexto() {
+      const period = state.sourceDetailPeriod || {};
+      const presetLabel = period.presetKey != null ? PERIOD_SHORTCUT_LABELS[period.presetKey] : null;
+      const range = period.dateFrom && period.dateTo ? `${fmtDateBr(period.dateFrom)} a ${fmtDateBr(period.dateTo)}` : null;
+      return presetLabel && range ? `${presetLabel} (${range})` : range || presetLabel || "Período completo";
+    }
+
+    function renderInscritos() {
+      const nivel = inscTopo();
+      if (!nivel) return;
+      const crumbs = document.getElementById("inscritosCrumbs");
+      crumbs.innerHTML = inscState.stack.length > 1
+        ? inscState.stack.slice(0, -1).map((n, i) => `<button type="button" data-insc-crumb="${i}">${escapeHtml(n.curto)}</button><span class="sep" aria-hidden="true">/</span>`).join("")
+        : "";
+      document.getElementById("inscritosTitle").textContent = nivel.titulo;
+      document.getElementById("inscritosSub").textContent = nivel.subtitulo || "";
+      document.getElementById("inscritosBack").classList.toggle("hidden", inscState.stack.length < 2);
+      const download = document.getElementById("inscritosDownload");
+      const wrap = document.getElementById("inscritosTableWrap");
+      const countEl = document.getElementById("inscritosCount");
+      const noteEl = document.getElementById("inscritosNote");
+      noteEl.textContent = "";
+
+      if (nivel.status === "loading") {
+        download.classList.add("hidden");
+        countEl.textContent = "Carregando…";
+        wrap.innerHTML = `<table class="insc-table insc-skel"><tbody>${Array.from({ length: 8 }, () =>
+          `<tr>${INSC_COLS.map(() => `<td><span style="width:${50 + Math.round(Math.random() * 40)}%"></span></td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        return;
+      }
+      if (nivel.status === "error") {
+        download.classList.add("hidden");
+        countEl.textContent = "";
+        wrap.innerHTML = `<div class="insc-state">${escapeHtml(nivel.erro || "Não foi possível carregar a lista agora.")}</div>`;
+        return;
+      }
+
+      const rows = inscRowsFiltradas();
+      const total = (nivel.contatos || []).length;
+      download.classList.toggle("hidden", !rows.length);
+      countEl.textContent = inscState.busca.trim()
+        ? `${fmtInt(rows.length)} de ${fmtInt(total)} pessoas`
+        : `${fmtInt(total)} ${total === 1 ? "pessoa" : "pessoas"}`;
+
+      if (!rows.length) {
+        wrap.innerHTML = `<div class="insc-state">${total ? "Ninguém encontrado com essa busca." : nivel.vazio}</div>`;
+        return;
+      }
+
+      const head = INSC_COLS.map((c) => {
+        const ativo = inscState.sortKey === c.key;
+        const seta = ativo ? (inscState.sortDir === 1 ? "↑" : "↓") : "";
+        return `<th class="${c.num ? "num" : ""}" scope="col"><button type="button" data-insc-sort="${c.key}" ${ativo ? `aria-sort="${inscState.sortDir === 1 ? "ascending" : "descending"}"` : ""}>${c.label}<span aria-hidden="true">${seta}</span></button></th>`;
+      }).join("");
+      const vis = rows.slice(0, INSC_MAX_RENDER);
+      const body = vis.map((r) => {
+        const ind = Number(r.indicados_ativos || 0);
+        const cidade = r.cidade
+          ? `${escapeHtml(r.cidade)}${r.uf ? `<small>${escapeHtml(r.uf)}</small>` : ""}`
+          : (r.uf ? escapeHtml(r.uf) : `<span class="insc-muted">—</span>`);
+        const tel = r.telefone ? escapeHtml(inscFmtTelefone(r.telefone)) : `<span class="insc-muted">—</span>`;
+        const indCell = ind > 0
+          ? `<button type="button" class="insc-ind-btn" data-insc-indicador="${escapeHtml(r.email || "")}" data-insc-nome="${escapeHtml(r.nome || r.email || "")}" title="Ver os indicados ativos">${fmtInt(ind)}</button>`
+          : `<span class="insc-muted">0</span>`;
+        return `<tr>
+          <td class="nome">${escapeHtml(r.nome || "—")}</td>
+          <td class="email">${escapeHtml(r.email || "")}</td>
+          <td class="tel">${tel}</td>
+          <td class="cidade">${cidade}</td>
+          <td class="num">${fmtInt(Number(r.acoes || 0))}</td>
+          <td class="num">${indCell}</td>
+        </tr>`;
+      }).join("");
+      wrap.innerHTML = `<table class="insc-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+      const notas = [];
+      if (rows.length > INSC_MAX_RENDER) notas.push(`Mostrando ${fmtInt(INSC_MAX_RENDER)} de ${fmtInt(rows.length)} na tela. Use a busca ou baixe a tabela para ver todas.`);
+      notas.push("Ações: total na plataforma, desde o cadastro. Indicados ativos: quem entrou pelo convite da pessoa e já fez pelo menos uma ação.");
+      noteEl.textContent = notas.join(" ");
+    }
+
+    async function inscFetch(url) {
+      const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+      if (res.status === 401) {
+        location.href = `/auth/login?redirect=${encodeURIComponent(location.pathname + location.hash)}`;
+        throw new Error("nao_autenticado");
+      }
+      return res.json();
+    }
+
+    async function inscCarregar(nivel) {
+      const seq = ++inscState.seq;
+      nivel.status = "loading";
+      renderInscritos();
+      try {
+        const data = await inscFetch(nivel.url);
+        if (seq !== inscState.seq) return;
+        if (data && data.ok === false && data.motivo === "uf_bloqueada") {
+          nivel.status = "error";
+          nivel.erro = nivel.tipo === "indicados"
+            ? "Essa pessoa é de outra UF. Você só vê indicados de pessoas das UFs do seu acesso."
+            : "Essa fonte não é das UFs do seu acesso. A lista de inscritos fica indisponível.";
+        } else if (!data || data.ok !== true || !Array.isArray(data.contatos)) {
+          nivel.status = "error";
+          nivel.erro = "Não foi possível carregar a lista agora. Tente de novo em instantes.";
+          console.warn("[UI] [inscritos] resposta inesperada", data);
+        } else {
+          nivel.status = "ready";
+          nivel.contatos = data.contatos;
+          if (nivel.tipo === "indicados" && data.indicador?.nome) {
+            nivel.titulo = `Indicados de ${data.indicador.nome}`;
+          }
+        }
+      } catch (e) {
+        if (seq !== inscState.seq) return;
+        nivel.status = "error";
+        nivel.erro = "Não foi possível carregar a lista agora. Tente de novo em instantes.";
+        console.error("[UI] [inscritos] falhou", e);
+      }
+      renderInscritos();
+    }
+
+    function openInscritosModal() {
+      if (typeof isPublicViewer === "function" && isPublicViewer()) return;
+      const row = state.sourceDetailActiveRow;
+      const fonte = String(row?.source || "").trim();
+      if (!fonte) return;
+      const family = normalizeSourceFamily(row?.family || state.sourceFamily);
+      const dateFrom = state.sourceDetailPeriod?.dateFrom || state.filters?.dateFrom;
+      const dateTo = state.sourceDetailPeriod?.dateTo || state.filters?.dateTo;
+      const uf = row?.uf || state.filters?.uf;
+      const publico = sourceDetailPublicoParam();
+      const qs = new URLSearchParams();
+      qs.set("family", family);
+      qs.set("fonte", fonte);
+      if (normalizeDateYmd(dateFrom)) qs.set("date_from", normalizeDateYmd(dateFrom));
+      if (normalizeDateYmd(dateTo)) qs.set("date_to", normalizeDateYmd(dateTo));
+      const ufParam = resolveUfFilterValue(uf);
+      if (ufParam) qs.set("uf", ufParam);
+      if (publico) qs.set("publico", publico);
+      const nome = String(row.displayName || row.source || "Fonte");
+      inscState.stack = [{
+        tipo: "fonte",
+        titulo: `Inscritos · ${nome}`,
+        curto: nome,
+        subtitulo: `${inscPeriodoTexto()}${publico ? ` · ${publico}` : ""}`,
+        vazio: "Ninguém se inscreveu por essa fonte nesse período.",
+        url: `/api/inscritos?${qs.toString()}`,
+        arquivo: `inscritos-${inscSlug(nome)}${publico ? `-${publico.toLowerCase()}` : ""}-${normalizeDateYmd(dateFrom) || "inicio"}_${normalizeDateYmd(dateTo) || "fim"}`,
+        contatos: [],
+      }];
+      inscState.busca = "";
+      inscState.sortKey = "nome";
+      inscState.sortDir = 1;
+      document.getElementById("inscritosSearch").value = "";
+      const modal = document.getElementById("inscritosModal");
+      setModalOriginFromTrigger(modal, document.getElementById("sourceDetailInscritosBtn"));
+      modal.classList.remove("hidden");
+      modal.setAttribute("aria-hidden", "false");
+      modal.querySelector(".insc-card")?.classList.remove("insc-enter");
+      void modal.offsetWidth;
+      modal.querySelector(".insc-card")?.classList.add("insc-enter");
+      inscCarregar(inscTopo());
+      setTimeout(() => document.getElementById("inscritosSearch")?.focus({ preventScroll: true }), 60);
+    }
+
+    function inscSlug(s) {
+      return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+        .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "lista";
+    }
+
+    function inscAbrirIndicados(email, nome) {
+      const anterior = inscTopo();
+      if (anterior) anterior.scrollTop = document.getElementById("inscritosTableWrap")?.scrollTop || 0;
+      inscState.stack.push({
+        tipo: "indicados",
+        titulo: `Indicados de ${nome || email}`,
+        curto: `Indicados de ${String(nome || email).split(" ")[0]}`,
+        subtitulo: "Pessoas que entraram pelo convite e já fizeram pelo menos uma ação",
+        vazio: "Nenhum indicado ativo.",
+        url: `/api/indicados?indicador=${encodeURIComponent(email)}`,
+        arquivo: `indicados-${inscSlug(nome || email)}`,
+        contatos: [],
+      });
+      inscState.busca = "";
+      document.getElementById("inscritosSearch").value = "";
+      document.getElementById("inscritosTableWrap").scrollTop = 0;
+      inscCarregar(inscTopo());
+    }
+
+    function inscVoltarPara(idx) {
+      if (idx < 0 || idx >= inscState.stack.length - 1) return;
+      inscState.seq++;
+      inscState.stack = inscState.stack.slice(0, idx + 1);
+      inscState.busca = "";
+      document.getElementById("inscritosSearch").value = "";
+      renderInscritos();
+      const wrap = document.getElementById("inscritosTableWrap");
+      if (wrap) wrap.scrollTop = inscTopo()?.scrollTop || 0;
+    }
+
+    function closeInscritosModal() {
+      const modal = document.getElementById("inscritosModal");
+      if (!modal || modal.classList.contains("hidden")) return;
+      inscState.seq++;
+      modal.classList.add("hidden");
+      modal.setAttribute("aria-hidden", "true");
+      inscState.stack = [];
+      document.getElementById("sourceDetailInscritosBtn")?.focus({ preventScroll: true });
+    }
+
+    function inscColunasExport(rows) {
+      return contatosColumns(rows).concat([
+        { label: "Ações", key: "acoes", wch: 10 },
+        { label: "Indicados ativos", key: "indicados_ativos", wch: 16 },
+      ]);
+    }
+
+    async function inscBaixar(formato) {
+      const nivel = inscTopo();
+      const rows = inscRowsFiltradas();
+      if (!nivel || !rows.length) return;
+      const cols = inscColunasExport(rows);
+      const base = nivel.arquivo || "lista";
+      try {
+        if (formato === "xlsx") {
+          const ok = await ensureXlsxLib();
+          if (!ok || !window.XLSX) {
+            showToast("Não foi possível carregar o gerador de XLSX agora. Tente CSV.", "warning");
+            return;
+          }
+          const data = rows.map((c) => Object.fromEntries(cols.map((col) => [col.label, contatoCellValue(c, col) ?? ""])));
+          const ws = XLSX.utils.json_to_sheet(data, { header: cols.map((col) => col.label) });
+          ws["!cols"] = cols.map((col) => ({ wch: col.wch }));
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, nivel.tipo === "indicados" ? "Indicados" : "Inscritos");
+          XLSX.writeFile(wb, `${base}.xlsx`);
+        } else {
+          const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+          const lines = [cols.map((col) => esc(col.label)).join(",")];
+          rows.forEach((c) => lines.push(cols.map((col) => esc(contatoCellValue(c, col))).join(",")));
+          triggerFileDownload(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }), `${base}.csv`);
+        }
+        logEventoCliente("export_inscritos", { tipo: nivel.tipo, formato, linhas: rows.length, arquivo: base });
+        showToast(`${fmtInt(rows.length)} ${rows.length === 1 ? "pessoa baixada" : "pessoas baixadas"}.`, "success");
+      } catch (e) {
+        console.error("[UI] [inscritos] download falhou", e);
+        showToast("Não foi possível baixar a tabela agora.", "warning");
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Compartilhar acesso (link /compartilhamento?t=...)
+    // ---------------------------------------------------------------
+    const shareState = { data: null, busy: false };
+    const SHARE_UFS = ["Acre", "Alagoas", "Amapá", "Amazonas", "Bahia", "Ceará", "Distrito Federal", "Espírito Santo", "Goiás", "Maranhão", "Mato Grosso", "Mato Grosso do Sul", "Minas Gerais", "Pará", "Paraíba", "Paraná", "Pernambuco", "Piauí", "Rio de Janeiro", "Rio Grande do Norte", "Rio Grande do Sul", "Rondônia", "Roraima", "Santa Catarina", "São Paulo", "Sergipe", "Tocantins"];
+
+    function shareUfsTitulo(ufs) {
+      return (ufs || []).map((u) => String(u).toLowerCase().replace(/(^|\s)(\p{L})/gu, (m, s, l) => s + l.toUpperCase()).replace(/\b(Do|Da|De)\b/g, (m) => m.toLowerCase()));
+    }
+
+    async function shareCarregar() {
+      try {
+        const res = await fetch("/api/acesso-link", { credentials: "same-origin", cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        shareState.data = data && data.ok ? data : null;
+        document.getElementById("btnCompartilharAcesso")?.classList.toggle("hidden", !(shareState.data && shareState.data.pode_gerar));
+      } catch (e) {
+        console.warn("[UI] [compartilhar] falhou ao carregar", e);
+      }
+    }
+
+    function renderCompartilhar() {
+      const el = document.getElementById("compartilharBody");
+      const d = shareState.data;
+      if (!el || !d) return;
+      const link = d.link;
+      const ufSelect = d.admin
+        ? `<label class="grid gap-1 text-xs" style="color:rgba(226,233,255,.7)">UF que o link libera
+             <select id="shareUf" class="share-uf-select">${SHARE_UFS.map((u) => `<option ${link && shareUfsTitulo(link.ufs).includes(u) ? "selected" : ""}>${u}</option>`).join("")}</select>
+           </label>`
+        : "";
+      const ufsLink = link ? shareUfsTitulo(link.ufs) : shareUfsTitulo(d.ufs_disponiveis);
+      const ufsHtml = ufsLink.length ? `<div class="share-ufs">${ufsLink.map((u) => `<span>${escapeHtml(u)}</span>`).join("")}</div>` : "";
+      if (!link) {
+        el.innerHTML = `<div class="grid gap-3">
+          <p>Gere um link para enviar a parceiros e técnicos. Quem criar conta ou entrar no painel por ele passa a ver os dados ${d.admin ? "da UF escolhida" : "das mesmas UFs que você"}.</p>
+          ${d.admin ? ufSelect : ufsHtml}
+          <div class="share-actions"><button type="button" class="btn btn-primary btn-sm" data-share-acao="gerar" ${shareState.busy ? "disabled" : ""}>Gerar link</button></div>
+        </div>`;
+        return;
+      }
+      const usos = Number(link.usos || 0);
+      el.innerHTML = `<div class="grid gap-3">
+        <p>Envie este link para parceiros e técnicos. Quem criar conta ou entrar por ele passa a ver os dados de:</p>
+        ${ufsHtml}
+        <div class="share-link-row">
+          <input id="shareLinkInput" class="share-link-input" readonly value="${escapeHtml(link.url || "")}" aria-label="Link de acesso" />
+          <button type="button" class="btn btn-primary btn-sm" data-share-acao="copiar">Copiar</button>
+        </div>
+        <div class="share-meta">${usos ? `Usado ${fmtInt(usos)} ${usos === 1 ? "vez" : "vezes"}` : "Ainda não usado"} · criado em ${fmtDateBr(String(link.criado_em || "").slice(0, 10))}</div>
+        ${d.admin ? ufSelect : ""}
+        <p style="font-size:12px;color:rgba(226,233,255,.55)">O link vale até você gerar outro ou desativar. Quem já entrou continua com acesso.</p>
+        <div class="share-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-share-acao="revogar" ${shareState.busy ? "disabled" : ""}>Desativar link</button>
+          <button type="button" class="btn btn-outline btn-sm" data-share-acao="gerar" ${shareState.busy ? "disabled" : ""}>Gerar link novo</button>
+        </div>
+      </div>`;
+    }
+
+    async function shareAcao(acao) {
+      if (acao === "copiar") {
+        const input = document.getElementById("shareLinkInput");
+        const url = input?.value || "";
+        try { await navigator.clipboard.writeText(url); }
+        catch (_) { input?.select(); document.execCommand?.("copy"); }
+        showToast("Link copiado.", "success");
+        return;
+      }
+      if (shareState.busy) return;
+      // Desativar/trocar um link que ja pode ter sido enviado pede um 2o
+      // clique no mesmo botao (sem dialogo nativo, que trava a aba).
+      if (acao === "revogar" || (acao === "gerar" && shareState.data?.link)) {
+        if (!shareConfirmar(acao, acao === "revogar" ? "Clique de novo para desativar" : "Clique de novo: o link atual para de valer")) return;
+      }
+      shareState.busy = true;
+      renderCompartilhar();
+      try {
+        const body = { acao };
+        if (acao === "gerar" && shareState.data?.admin) body.uf = document.getElementById("shareUf")?.value || null;
+        const res = await fetch("/api/acesso-link", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!data || data.ok !== true) throw new Error(data?.erro || "falha");
+        shareState.data = data;
+        showToast(acao === "gerar" ? "Link pronto para enviar." : "Link desativado.", "success");
+      } catch (e) {
+        console.error("[UI] [compartilhar] falhou", e);
+        showToast("Não foi possível atualizar o link agora.", "warning");
+      } finally {
+        shareState.busy = false;
+        renderCompartilhar();
+      }
+    }
+
+    let shareConfirmPendente = null;
+    function shareConfirmar(acao, texto) {
+      if (shareConfirmPendente && shareConfirmPendente.acao === acao) {
+        clearTimeout(shareConfirmPendente.timer);
+        shareConfirmPendente = null;
+        return true;
+      }
+      if (shareConfirmPendente) clearTimeout(shareConfirmPendente.timer);
+      const btn = document.querySelector(`[data-share-acao="${acao}"]`);
+      const original = btn ? btn.textContent : "";
+      if (btn) btn.textContent = texto;
+      shareConfirmPendente = {
+        acao,
+        timer: setTimeout(() => {
+          shareConfirmPendente = null;
+          if (btn && document.contains(btn)) btn.textContent = original;
+        }, 4000),
+      };
+      return false;
+    }
+
+    function openCompartilharModal() {
+      if (!shareState.data) return;
+      renderCompartilhar();
+      const modal = document.getElementById("compartilharModal");
+      setModalOriginFromTrigger(modal, document.getElementById("btnCompartilharAcesso"));
+      modal.classList.remove("hidden");
+      modal.setAttribute("aria-hidden", "false");
+    }
+
+    function closeCompartilharModal() {
+      const modal = document.getElementById("compartilharModal");
+      if (!modal || modal.classList.contains("hidden")) return;
+      modal.classList.add("hidden");
+      modal.setAttribute("aria-hidden", "true");
+    }
+
+    // Volta do /compartilhamento ou do /auth/callback com ?acesso=...
+    function avisarResgateDeAcesso() {
+      const url = new URL(location.href);
+      const acesso = url.searchParams.get("acesso");
+      if (!acesso) return;
+      url.searchParams.delete("acesso");
+      history.replaceState(history.state, "", url.pathname + (url.search || "") + url.hash);
+      if (acesso === "liberado") showToast("Acesso liberado. Bem-vindo ao painel!", "success");
+      else showToast("Não foi possível liberar o acesso por esse link. Peça um link novo a quem convidou você.", "warning");
+    }
+
+    (function wireInscritosECompartilhar() {
+      document.getElementById("sourceDetailInscritosBtn")?.addEventListener("click", openInscritosModal);
+      document.getElementById("inscritosClose")?.addEventListener("click", closeInscritosModal);
+      document.getElementById("inscritosBack")?.addEventListener("click", () => inscVoltarPara(inscState.stack.length - 2));
+      const modal = document.getElementById("inscritosModal");
+      modal?.addEventListener("click", (e) => {
+        if (e.target === modal) { closeInscritosModal(); return; }
+        const crumb = e.target.closest("[data-insc-crumb]");
+        if (crumb) { inscVoltarPara(Number(crumb.dataset.inscCrumb)); return; }
+        const sort = e.target.closest("[data-insc-sort]");
+        if (sort) {
+          const key = sort.dataset.inscSort;
+          if (inscState.sortKey === key) inscState.sortDir *= -1;
+          else { inscState.sortKey = key; inscState.sortDir = INSC_COLS.find((c) => c.key === key)?.num ? -1 : 1; }
+          renderInscritos();
+          return;
+        }
+        const ind = e.target.closest("[data-insc-indicador]");
+        if (ind) { inscAbrirIndicados(ind.dataset.inscIndicador, ind.dataset.inscNome); return; }
+        const fmt = e.target.closest("[data-insc-formato]");
+        if (fmt) {
+          document.getElementById("inscritosDownload").open = false;
+          inscBaixar(fmt.dataset.inscFormato);
+        }
+      });
+      let buscaTimer = null;
+      document.getElementById("inscritosSearch")?.addEventListener("input", (e) => {
+        clearTimeout(buscaTimer);
+        buscaTimer = setTimeout(() => { inscState.busca = e.target.value || ""; renderInscritos(); }, 120);
+      });
+
+      document.getElementById("btnCompartilharAcesso")?.addEventListener("click", openCompartilharModal);
+      document.getElementById("compartilharClose")?.addEventListener("click", closeCompartilharModal);
+      const shareModal = document.getElementById("compartilharModal");
+      shareModal?.addEventListener("click", (e) => {
+        if (e.target === shareModal) { closeCompartilharModal(); return; }
+        const b = e.target.closest("[data-share-acao]");
+        if (b) shareAcao(b.dataset.shareAcao);
+      });
+
+      // Capture: Esc fecha so a janela de cima (sem isso o handler global
+      // tambem fechava o modal de fonte por baixo da lista).
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        const insc = document.getElementById("inscritosModal");
+        const share = document.getElementById("compartilharModal");
+        if (insc && !insc.classList.contains("hidden")) {
+          const dl = document.getElementById("inscritosDownload");
+          if (dl?.open) { dl.open = false; } else { closeInscritosModal(); }
+          e.stopImmediatePropagation();
+        } else if (share && !share.classList.contains("hidden")) {
+          closeCompartilharModal();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+
+      if (window.lucide?.createIcons) { try { window.lucide.createIcons(); } catch (_) {} }
+      avisarResgateDeAcesso();
+      shareCarregar();
+    })();
+  </script>
   </div>
 </body>
 </html>

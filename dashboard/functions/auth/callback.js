@@ -1,6 +1,7 @@
 import { KEYCLOAK_ORIGIN } from "../_lib/kcproxy.js";
 import { parseCookies, signSession } from "../_lib/session.js";
 import { logAcesso } from "../_lib/audit.js";
+import { chamarStandalone } from "../_lib/standalone.js";
 
 const REALM = "escalada";
 const CLIENT_ID = "dashboard-escaladagame";
@@ -58,7 +59,12 @@ async function verifyIdToken(idToken, expectedIssuer) {
 
   const now = Math.floor(Date.now() / 1000);
   if (!payload.exp || payload.exp < now) throw new Error("id_token expirado");
-  if (payload.iss !== expectedIssuer) {
+  // Aceita tambem o issuer do hostname real do Keycloak: fora do dominio de
+  // producao (ex. dev.dashboard...), o proxy nao manda o header que faz o
+  // Traefik repassar o nosso host, e o Keycloak emite com o host real. A
+  // assinatura (JWKS) e a audience continuam conferidas do mesmo jeito.
+  const issuersAceitos = [expectedIssuer, `${KEYCLOAK_ORIGIN}/realms/${REALM}`];
+  if (!issuersAceitos.includes(payload.iss)) {
     throw new Error("issuer inesperado: " + payload.iss + " (esperado " + expectedIssuer + ")");
   }
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
@@ -138,7 +144,23 @@ export async function onRequestGet(context) {
     `${SESSION_COOKIE}=${sessionToken}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`
   );
   clearAuxCookies.forEach((c) => headers.append("Set-Cookie", c));
-  const safeRedirect = postLoginRedirect.startsWith("/") ? postLoginRedirect : "/";
+  let safeRedirect = postLoginRedirect.startsWith("/") && !postLoginRedirect.startsWith("//") ? postLoginRedirect : "/";
+
+  // Link de compartilhamento (functions/compartilhamento.js): quem chegou por
+  // ele carrega o token no cookie dash_share. Resgata aqui, ja com o e-mail
+  // verificado pelo Keycloak, e espera terminar (nao waitUntil) pra o painel
+  // ja abrir com o acesso liberado.
+  const shareToken = cookies["dash_share"];
+  if (shareToken) {
+    headers.append("Set-Cookie", "dash_share=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+    try {
+      const r = await chamarStandalone(env, "link_resgatar", { token: shareToken, email: claims.email });
+      safeRedirect = r && r.ok ? "/?acesso=liberado" : "/?acesso=falhou";
+      waitUntil(logAcesso(request, { email: claims.email, acao: "link_acesso_resgatar", detalhamento: { ok: r && r.ok, ufs: r && r.ufs } }));
+    } catch (err) {
+      safeRedirect = "/?acesso=falhou";
+    }
+  }
   headers.set("Location", safeRedirect);
 
   waitUntil(logAcesso(request, { email: claims.email, acao: "login" }));

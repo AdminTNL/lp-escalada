@@ -8,7 +8,7 @@ const SESSION_COOKIE = "esc_dash_session";
 // (nem de fetch/cache do navegador se comportar como esperado) pra alguem
 // sem sessao valida nunca ver o dashboard tentando (e falhando) carregar
 // sem identidade nenhuma.
-const PUBLIC_PREFIXES = ["/auth/", "/realms/", "/resources/", "/assets/", "/cdn-cgi/"];
+const PUBLIC_PREFIXES = ["/auth/", "/realms/", "/resources/", "/assets/", "/cdn-cgi/", "/compartilhamento"];
 
 export async function onRequest(context) {
   const { request, next, env, waitUntil } = context;
