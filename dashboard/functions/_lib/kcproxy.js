@@ -36,6 +36,10 @@ export async function proxyToKeycloak(request, env) {
   headers.set("X-Forwarded-Proto", "https");
   if (env && env.DASHBOARD_PROXY_SECRET) {
     headers.set("X-Dashboard-Proxy-Secret", env.DASHBOARD_PROXY_SECRET);
+    // Host de quem chama: o router de dev do Traefik (keycloak-dashboard-dev,
+    // 2026-12-11) so casa quando este header traz dev.dashboard...; o de
+    // producao ignora o header.
+    headers.set("X-Dashboard-Host", url.host);
   }
   headers.delete("cf-connecting-ip");
 
