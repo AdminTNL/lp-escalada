@@ -28347,6 +28347,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
             </summary>
             <div class="period-shortcuts-menu" role="menu">
               <div class="period-shortcuts-preset-list">
+                <button type="button" class="period-shortcuts-item" data-sd-planilha-completa="1" role="menuitem">Planilha completa (com indicados)</button>
                 <button type="button" class="period-shortcuts-item" data-sd-contatos-formato="xlsx" role="menuitem">Baixar XLSX</button>
                 <button type="button" class="period-shortcuts-item" data-sd-contatos-formato="csv" role="menuitem">Baixar CSV</button>
               </div>
@@ -28761,8 +28762,9 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
             </summary>
             <div class="period-shortcuts-menu" role="menu">
               <div class="period-shortcuts-preset-list">
-                <button type="button" class="period-shortcuts-item" data-insc-formato="xlsx" role="menuitem">Baixar XLSX</button>
-                <button type="button" class="period-shortcuts-item" data-insc-formato="csv" role="menuitem">Baixar CSV</button>
+                <button type="button" class="period-shortcuts-item" data-insc-formato="completa" id="inscritosPlanilhaCompleta" role="menuitem">Planilha completa (com indicados)</button>
+                <button type="button" class="period-shortcuts-item" data-insc-formato="xlsx" role="menuitem">Só esta tabela (XLSX)</button>
+                <button type="button" class="period-shortcuts-item" data-insc-formato="csv" role="menuitem">Só esta tabela (CSV)</button>
               </div>
             </div>
           </details>
@@ -28877,6 +28879,7 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
       const rows = inscRowsFiltradas();
       const total = (nivel.contatos || []).length;
       download.classList.toggle("hidden", !rows.length);
+      document.getElementById("inscritosPlanilhaCompleta")?.classList.toggle("hidden", inscState.stack.length > 1);
       countEl.textContent = inscState.busca.trim()
         ? `${fmtInt(rows.length)} de ${fmtInt(total)} pessoas`
         : `${fmtInt(total)} ${total === 1 ? "pessoa" : "pessoas"}`;
@@ -29089,6 +29092,253 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
     }
 
     // ---------------------------------------------------------------
+    // Planilha completa (XLSX com 3 abas: Resumo, Inscritos, Indicados).
+    // Dados: /api/inscritos-planilha -> dashboard_fonte_arvore_v1 (inscritos
+    // + indicados ativos nivel por nivel, numa chamada). Na aba Indicados,
+    // cada pessoa com indicados ganha um grupo ("Indicados de X") e os
+    // numeros viram links entre as abas -- ver CLAUDE.md (escalada-operacao).
+    // ---------------------------------------------------------------
+    const PLANILHA_FAMILIAS = {
+      geral: "Fonte", eventos: "Evento", embaixadores: "Embaixador", convites: "Convite",
+      multiplicadores: "Multiplicador", instituicao: "Instituição de ensino",
+      regional: "Regional", microrregiao: "Microrregião", municipio: "Município",
+    };
+    const PLANILHA_COLS = [
+      { label: "Nome", key: "nome", wch: 30 },
+      { label: "E-mail", key: "email", wch: 32 },
+      { label: "Telefone", key: "telefone", wch: 16, fmt: (v) => (v ? inscFmtTelefone(v) : "") },
+      { label: "Regional", key: "regional", wch: 22 },
+      { label: "Microrregião", key: "microrregiao", wch: 22 },
+      { label: "Cidade", key: "cidade", wch: 20 },
+      { label: "UF", key: "uf", wch: 16 },
+      { label: "Público", key: "publico", wch: 12 },
+      { label: "Inscrito em", key: "inscrito_em", wch: 12, fmt: (v) => (v ? fmtDateBr(v) : "") },
+      { label: "Instituição de ensino", key: "instituicao_ensino", wch: 36 },
+      { label: "Ações", key: "acoes", wch: 8, num: true },
+      { label: "Indicados ativos", key: "indicados_ativos", wch: 16, num: true },
+    ];
+    let planilhaGerando = false;
+
+    function planilhaContextoDaFonte() {
+      const row = state.sourceDetailActiveRow;
+      const fonte = String(row?.source || "").trim();
+      if (!fonte) return null;
+      const family = normalizeSourceFamily(row?.family || state.sourceFamily);
+      const dateFrom = normalizeDateYmd(state.sourceDetailPeriod?.dateFrom || state.filters?.dateFrom);
+      const dateTo = normalizeDateYmd(state.sourceDetailPeriod?.dateTo || state.filters?.dateTo);
+      const ufParam = resolveUfFilterValue(row?.uf || state.filters?.uf);
+      const publico = sourceDetailPublicoParam();
+      const qs = new URLSearchParams({ family, fonte });
+      if (dateFrom) qs.set("date_from", dateFrom);
+      if (dateTo) qs.set("date_to", dateTo);
+      if (ufParam) qs.set("uf", ufParam);
+      if (publico) qs.set("publico", publico);
+      const nome = String(row.displayName || row.source || "Fonte");
+      return {
+        qs, nome, family, publico, dateFrom, dateTo,
+        arquivo: `planilha-${inscSlug(nome)}${publico ? `-${publico.toLowerCase()}` : ""}-${dateFrom || "inicio"}_${dateTo || "fim"}`,
+      };
+    }
+
+    function planilhaCelula(c, col) {
+      const v = c ? c[col.key] : null;
+      if (col.num) return Number(v || 0);
+      if (col.fmt) return col.fmt(v);
+      return v == null ? "" : String(v);
+    }
+
+    function montarPlanilhaCompleta(ctx, data) {
+      const pessoas = Array.isArray(data.contatos) ? data.contatos : [];
+      const porEmail = new Map(pessoas.map((p) => [String(p.email || "").toLowerCase(), p]));
+      const filhos = new Map();
+      pessoas.forEach((p) => {
+        if (Number(p.nivel) > 1 && p.indicador_email) {
+          const k = String(p.indicador_email).toLowerCase();
+          if (!filhos.has(k)) filhos.set(k, []);
+          filhos.get(k).push(p);
+        }
+      });
+      const porNome = (a, b) => inscNorm(a.nome).localeCompare(inscNorm(b.nome), "pt-BR");
+      filhos.forEach((lista) => lista.sort(porNome));
+      const nivel1 = pessoas.filter((p) => Number(p.nivel) === 1).sort(porNome);
+      const maxNivel = Number(data.max_nivel || 3);
+
+      // Layout (1a passada): linhas e posicoes, pra depois ligar os links.
+      const insRows = [PLANILHA_COLS.map((c) => c.label).concat("Navegação")];
+      const insPos = new Map();
+      nivel1.forEach((p) => { insPos.set(String(p.email).toLowerCase(), insRows.length + 1); insRows.push(null); });
+
+      const indHeader = ["Indicado por", "E-mail de quem indicou", "Nível"].concat(PLANILHA_COLS.map((c) => c.label), "Navegação");
+      const indRows = [indHeader];
+      const indOutline = [];
+      const grupoPos = new Map();
+      const indPos = new Map();
+      const fila = nivel1.slice();
+      for (let i = 0; i < fila.length; i++) {
+        const dono = fila[i];
+        const k = String(dono.email).toLowerCase();
+        const lista = filhos.get(k);
+        if (!lista || !lista.length) continue;
+        grupoPos.set(k, indRows.length + 1);
+        indRows.push({ grupo: dono, qtd: lista.length });
+        indOutline.push(indRows.length - 1);
+        lista.forEach((f) => {
+          indPos.set(String(f.email).toLowerCase(), indRows.length + 1);
+          indRows.push({ pessoa: f });
+          fila.push(f);
+        });
+      }
+
+      const navCol = (n) => XLSX.utils.encode_col(n);
+      const link = (ws, ref, alvo, tip) => { if (ws[ref]) { ws[ref].l = { Target: alvo, Tooltip: tip }; } };
+      const alvoDe = (email) => {
+        const k = String(email || "").toLowerCase();
+        if (insPos.has(k)) return `#'Inscritos'!A${insPos.get(k)}`;
+        if (indPos.has(k)) return `#'Indicados'!A${indPos.get(k)}`;
+        return null;
+      };
+
+      // Aba Inscritos
+      const insAoa = insRows.map((r, idx) => {
+        if (idx === 0) return r;
+        const p = nivel1[idx - 1];
+        const temGrupo = grupoPos.has(String(p.email).toLowerCase());
+        return PLANILHA_COLS.map((c) => planilhaCelula(p, c)).concat(temGrupo ? "Ver indicados →" : "");
+      });
+      const wsIns = XLSX.utils.aoa_to_sheet(insAoa);
+      const colIndIns = PLANILHA_COLS.findIndex((c) => c.key === "indicados_ativos");
+      const colNavIns = PLANILHA_COLS.length;
+      nivel1.forEach((p, i) => {
+        const g = grupoPos.get(String(p.email).toLowerCase());
+        if (!g) return;
+        const linha = i + 2;
+        link(wsIns, `${navCol(colIndIns)}${linha}`, `#'Indicados'!A${g}`, "Ver os indicados desta pessoa");
+        link(wsIns, `${navCol(colNavIns)}${linha}`, `#'Indicados'!A${g}`, "Ver os indicados desta pessoa");
+      });
+      wsIns["!cols"] = PLANILHA_COLS.map((c) => ({ wch: c.wch })).concat({ wch: 16 });
+      wsIns["!autofilter"] = { ref: `A1:${navCol(colNavIns)}${insAoa.length}` };
+
+      // Aba Indicados
+      const off = 3;
+      const indAoa = indRows.map((r, idx) => {
+        if (idx === 0) return r;
+        if (r.grupo) {
+          const d = r.grupo;
+          const linha = new Array(indHeader.length).fill("");
+          linha[0] = d.nome || d.email;
+          linha[1] = d.email || "";
+          linha[2] = Number(d.nivel) + 1;
+          linha[off] = `▸ Indicados de ${d.nome || d.email} (${r.qtd} ${r.qtd === 1 ? "pessoa" : "pessoas"})`;
+          linha[indHeader.length - 1] = "← Voltar";
+          return linha;
+        }
+        const f = r.pessoa;
+        const dono = porEmail.get(String(f.indicador_email || "").toLowerCase());
+        const temGrupo = grupoPos.has(String(f.email).toLowerCase());
+        return [dono?.nome || f.indicador_nome || f.indicador_email || "", f.indicador_email || "", Number(f.nivel)]
+          .concat(PLANILHA_COLS.map((c) => planilhaCelula(f, c)), temGrupo ? "Ver indicados →" : "");
+      });
+      const wsInd = XLSX.utils.aoa_to_sheet(indAoa);
+      const colIndInd = off + colIndIns;
+      const colNavInd = indHeader.length - 1;
+      indRows.forEach((r, idx) => {
+        if (idx === 0) return;
+        const linha = idx + 1;
+        if (r.grupo) {
+          const alvo = alvoDe(r.grupo.email);
+          if (alvo) link(wsInd, `${navCol(colNavInd)}${linha}`, alvo, "Voltar para quem indicou");
+          return;
+        }
+        const g = grupoPos.get(String(r.pessoa.email).toLowerCase());
+        if (g) {
+          link(wsInd, `${navCol(colIndInd)}${linha}`, `#'Indicados'!A${g}`, "Ver os indicados desta pessoa");
+          link(wsInd, `${navCol(colNavInd)}${linha}`, `#'Indicados'!A${g}`, "Ver os indicados desta pessoa");
+        }
+      });
+      wsInd["!cols"] = [{ wch: 28 }, { wch: 30 }, { wch: 6 }].concat(PLANILHA_COLS.map((c) => ({ wch: c.wch })), { wch: 16 });
+      wsInd["!autofilter"] = { ref: `A1:${navCol(colNavInd)}${Math.max(indAoa.length, 1)}` };
+      // Grupos recolhiveis: linhas de pessoa ficam no nivel 1, o titulo do
+      // grupo fica acima delas (summary above).
+      wsInd["!rows"] = indRows.map((r) => (r && r.pessoa ? { level: 1 } : {}));
+      wsInd["!outline"] = { above: true };
+
+      // Aba Resumo
+      const porNivel = data.por_nivel || {};
+      const periodo = ctx.dateFrom && ctx.dateTo ? `${fmtDateBr(ctx.dateFrom)} a ${fmtDateBr(ctx.dateTo)}` : "Período completo";
+      const resumo = [
+        ["Planilha completa da fonte"],
+        [],
+        ["Fonte", ctx.nome],
+        ["Tipo", PLANILHA_FAMILIAS[ctx.family] || ctx.family],
+        ["Período de inscrição", periodo],
+        ["Público", ctx.publico || "Todos"],
+        ["Gerada em", new Date().toLocaleString("pt-BR")],
+        ["Gerada por", gestorEmail() || ""],
+        [],
+        ["Inscritos na fonte", Number(porNivel["1"] || nivel1.length)],
+      ];
+      for (let n = 2; n <= maxNivel; n++) {
+        resumo.push([n === 2 ? "Indicados ativos dos inscritos (nível 2)" : `Indicados ativos do nível ${n - 1} (nível ${n})`, Number(porNivel[String(n)] || 0)]);
+      }
+      resumo.push(
+        [],
+        ["Como ler"],
+        ["Inscritos", "Quem se inscreveu pela fonte no período. Na coluna Indicados ativos, o número é um link para os indicados da pessoa."],
+        ["Indicados", "Todos os indicados ativos, agrupados por quem indicou (linha ▸). Filtre a coluna Indicado por para ver só os de uma pessoa, ou clique no ▸ à esquerda para recolher grupos."],
+        ["Nível", "2 = indicado de um inscrito; 3 = indicado de um indicado, e assim por diante."],
+        ["Ações", "Total de ações na plataforma desde o cadastro."],
+        ["Indicado ativo", "Entrou pelo convite da pessoa e já fez pelo menos uma ação."],
+        ["Limites", `A lista vai até o nível ${maxNivel}. Cada pessoa aparece uma vez só. Indicados de pessoas de UFs fora do seu acesso não são listados (o número continua na coluna Indicados ativos).`],
+        ["Dados pessoais", "Este arquivo tem nome, e-mail e telefone. Use só para o acompanhamento do programa e não compartilhe fora da equipe."],
+      );
+      const wsRes = XLSX.utils.aoa_to_sheet(resumo);
+      wsRes["!cols"] = [{ wch: 40 }, { wch: 110 }];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, wsRes, "Resumo");
+      XLSX.utils.book_append_sheet(wb, wsIns, "Inscritos");
+      XLSX.utils.book_append_sheet(wb, wsInd, "Indicados");
+      return { wb, nivel1: nivel1.length, indicados: pessoas.length - nivel1.length, grupos: grupoPos.size };
+    }
+
+    async function baixarPlanilhaCompleta() {
+      if (planilhaGerando) return;
+      if (typeof isPublicViewer === "function" && isPublicViewer()) return;
+      const ctx = planilhaContextoDaFonte();
+      if (!ctx) return;
+      planilhaGerando = true;
+      showToast("Montando a planilha completa…", "info");
+      try {
+        const [ok, data] = await Promise.all([ensureXlsxLib(), inscFetch(`/api/inscritos-planilha?${ctx.qs.toString()}`)]);
+        if (!ok || !window.XLSX) {
+          showToast("Não foi possível carregar o gerador de XLSX agora. Tente de novo.", "warning");
+          return;
+        }
+        if (data && data.ok === false && data.motivo === "uf_bloqueada") {
+          showToast("Essa fonte não é das UFs do seu acesso. Planilha indisponível.", "warning");
+          return;
+        }
+        if (!data || data.ok !== true || !Array.isArray(data.contatos)) throw new Error(data?.erro || "resposta inesperada");
+        if (!data.contatos.length) {
+          showToast("Ninguém se inscreveu por essa fonte nesse período.", "warning");
+          return;
+        }
+        const r = montarPlanilhaCompleta(ctx, data);
+        XLSX.writeFile(r.wb, `${ctx.arquivo}.xlsx`);
+        logEventoCliente("export_planilha_completa", {
+          fonte: ctx.nome, family: ctx.family, date_from: ctx.dateFrom, date_to: ctx.dateTo,
+          publico: ctx.publico, inscritos: r.nivel1, indicados: r.indicados,
+        });
+        showToast(`Planilha pronta: ${fmtInt(r.nivel1)} inscritos e ${fmtInt(r.indicados)} indicados.`, "success");
+      } catch (e) {
+        console.error("[UI] [planilha] falhou", e);
+        showToast("Não foi possível montar a planilha agora.", "warning");
+      } finally {
+        planilhaGerando = false;
+      }
+    }
+
+    // ---------------------------------------------------------------
     // Compartilhar acesso (link /compartilhamento?t=...)
     // ---------------------------------------------------------------
     const shareState = { data: null, busy: false };
@@ -29255,7 +29505,8 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         const fmt = e.target.closest("[data-insc-formato]");
         if (fmt) {
           document.getElementById("inscritosDownload").open = false;
-          inscBaixar(fmt.dataset.inscFormato);
+          if (fmt.dataset.inscFormato === "completa") baixarPlanilhaCompleta();
+          else inscBaixar(fmt.dataset.inscFormato);
         }
       });
       let buscaTimer = null;
@@ -29264,6 +29515,11 @@ window.__MODULOS_COMPLEMENTARES_LOOKUP__ = {
         buscaTimer = setTimeout(() => { inscState.busca = e.target.value || ""; renderInscritos(); }, 120);
       });
 
+      document.querySelector("[data-sd-planilha-completa]")?.addEventListener("click", () => {
+        const dd = document.getElementById("sourceDetailContatosDropdown");
+        if (dd) dd.open = false;
+        baixarPlanilhaCompleta();
+      });
       document.getElementById("btnCompartilharAcesso")?.addEventListener("click", openCompartilharModal);
       document.getElementById("compartilharClose")?.addEventListener("click", closeCompartilharModal);
       const shareModal = document.getElementById("compartilharModal");
